@@ -29,6 +29,7 @@ class GameState:
         self.checkmate = False
         self.stalemate = False
         self.enpassant_possible = ()
+        self.enpassant_log = [()]
         self.current_castling_rights = CastleRights(True, True, True, True)
         self.castle_rights_log = [CastleRights(
             self.current_castling_rights.white_king_side,
@@ -59,6 +60,8 @@ class GameState:
             self.enpassant_possible = ((move.start_row + move.end_row) // 2, move.start_column)
         else:
             self.enpassant_possible = ()
+
+        self.enpassant_log.append(self.enpassant_possible)
 
         if move.is_castle_move:
             if move.end_column - move.start_column == 2:
@@ -133,10 +136,9 @@ class GameState:
             if move.is_enpassant_move:
                 self.board[move.end_row][move.end_column] = '--'
                 self.board[move.start_row][move.end_column] = move.piece_captured
-                self.enpassant_possible = (move.end_row, move.end_column)
 
-            if move.piece_moved[1] == 'P' and abs(move.start_row - move.end_row) == 2:
-                self.enpassant_possible = ()
+            self.enpassant_log.pop()
+            self.enpassant_possible = self.enpassant_log[-1]
 
             self.castle_rights_log.pop()
             self.current_castling_rights = copy.deepcopy(self.castle_rights_log[-1])
@@ -192,19 +194,95 @@ class GameState:
         self.current_castling_rights = temp_castle_rights
         return moves
 
+    def draw_reason(self):
+        """
+        Why the game is drawn (other than stalemate), or None if it is not.
+        Check for checkmate and stalemate first: they take priority.
+        """
+        if self.insufficient_material():
+            return 'low material'
+
+        # Moves since the last capture or pawn move, counted for both sides.
+        quiet_moves = 0
+        for move in reversed(self.move_log):
+            if move.piece_moved[1] == 'P' or move.piece_captured != '--':
+                break
+            quiet_moves += 1
+
+        if quiet_moves >= 100:
+            return '50-move rule'
+        if self.is_threefold_repetition(quiet_moves):
+            return 'repetition'
+        return None
+
+    def insufficient_material(self):
+        """True for K v K, K+minor v K, and bishops all on one square colour."""
+        pieces = [(piece[1], (r + c) % 2)
+                  for r, row in enumerate(self.board)
+                  for c, piece in enumerate(row)
+                  if piece != '--' and piece[1] != 'K']
+        if len(pieces) == 1:
+            return pieces[0][0] in ('B', 'N')
+        return all(kind == 'B' for kind, _ in pieces) and len({colour for _, colour in pieces}) <= 1
+
+    def is_threefold_repetition(self, quiet_moves):
+        """Has the current position now occurred three times?"""
+        if quiet_moves < 8:  # a third occurrence needs at least 8 such moves
+            return False
+        past = copy.deepcopy(self)  # rewind a copy, leaving this game untouched
+        current = past.position_key()
+        count = 1
+        for _ in range(quiet_moves):
+            past.undo_move()
+            if past.position_key() == current:
+                count += 1
+        return count >= 3
+
+    def position_key(self):
+        """Everything that makes two positions the same for the repetition rule."""
+        rights = self.current_castling_rights
+        can_enpassant = any(move.is_enpassant_move for move in self.get_valid_moves())
+        return (tuple(map(tuple, self.board)), self.white_to_move,
+                rights.white_king_side, rights.black_king_side,
+                rights.white_queen_side, rights.black_queen_side,
+                self.enpassant_possible if can_enpassant else ())
+
     def in_check(self):
         if self.white_to_move:
             return self.square_under_attack(self.white_king_location[0], self.white_king_location[1])
         return self.square_under_attack(self.black_king_location[0], self.black_king_location[1])
 
     def square_under_attack(self, row, column):
-        self.white_to_move = not self.white_to_move
-        opponent_moves = self.get_possible_moves()
-        self.white_to_move = not self.white_to_move
-        for move in opponent_moves:
-            if move.end_row == row and move.end_column == column:
+        """Look outward from the square for enemy pieces that attack it."""
+        enemy = 'b' if self.white_to_move else 'w'
+
+        # A white pawn attacks upwards, so it sits one row below the target.
+        pawn_row = row - 1 if enemy == 'b' else row + 1
+        for dc in (-1, 1):
+            if self._piece_at(pawn_row, column + dc) == enemy + 'P':
                 return True
+
+        for dr, dc in ((-2, -1), (-2, 1), (-1, -2), (-1, 2), (1, -2), (1, 2), (2, -1), (2, 1)):
+            if self._piece_at(row + dr, column + dc) == enemy + 'N':
+                return True
+
+        for dr, dc in ((-1, 0), (0, -1), (1, 0), (0, 1), (-1, -1), (-1, 1), (1, -1), (1, 1)):
+            slider = 'R' if dr == 0 or dc == 0 else 'B'
+            for i in range(1, 8):
+                piece = self._piece_at(row + dr * i, column + dc * i)
+                if piece is None:
+                    break
+                if piece == '--':
+                    continue
+                if piece[0] == enemy and (piece[1] in (slider, 'Q') or (i == 1 and piece[1] == 'K')):
+                    return True
+                break
         return False
+
+    def _piece_at(self, row, column):
+        if 0 <= row < 8 and 0 <= column < 8:
+            return self.board[row][column]
+        return None
 
     def get_possible_moves(self):
         moves = []

@@ -16,6 +16,7 @@ Three strategies are implemented, in increasing order of strength:
                                  possibly affect the final decision.
 """
 
+import math
 import random
 
 # Standard material values. King is not scored directly — checkmate is
@@ -126,7 +127,7 @@ def find_best_move_negamax_alpha_beta(game_state, valid_moves):
     turn_multiplier = 1 if game_state.white_to_move else -1
     _negamax_alpha_beta(
         game_state, valid_moves, DEPTH,
-        -CHECKMATE, CHECKMATE, turn_multiplier
+        -math.inf, math.inf, turn_multiplier
     )
     return next_move if next_move is not None else find_random_move(valid_moves)
 
@@ -152,12 +153,17 @@ def _negamax_alpha_beta(game_state, valid_moves, depth, alpha, beta, turn_multip
     """
     global next_move
 
-    if depth == 0:
+    # No legal moves means checkmate or stalemate; score_board tells them apart.
+    if depth == 0 or not valid_moves:
+        if game_state.checkmate:
+            # The side to move is mated. Remaining depth is larger for quicker
+            # mates, so the winner prefers them and the loser delays.
+            return -(CHECKMATE + depth)
         return turn_multiplier * score_board(game_state)
 
     # Move ordering: no special ordering here for simplicity/readability,
     # though in a stronger engine sorting captures first improves pruning.
-    max_score = -CHECKMATE
+    max_score = -math.inf
 
     for move in valid_moves:
         game_state.make_move(move)
